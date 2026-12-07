@@ -1,15 +1,13 @@
 {
  "source": "Arkansas Department of Agriculture, Forestry Division",
  "source_url": "https://mip.agri.arkansas.gov/agtools/Forestry/Fire_Info/Burn_Bans?show_districts=False",
- "as_of": "12/6/2026 2:22 PM",
- "fetched_utc": "2026-12-06T21:50:28Z",
+ "as_of": "12/7/2026 8:30 AM",
+ "fetched_utc": "2026-12-07T15:12:09Z",
  "counties_under_ban": [
-  "Calhoun",
   "Hempstead",
   "Lincoln",
   "Little River",
   "Ouachita",
-  "Perry",
   "Union"
  ]
 }
