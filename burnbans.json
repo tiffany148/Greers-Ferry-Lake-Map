@@ -1,7 +1,9 @@
 {
  "source": "Arkansas Department of Agriculture, Forestry Division",
  "source_url": "https://mip.agri.arkansas.gov/agtools/Forestry/Fire_Info/Burn_Bans?show_districts=False",
- "as_of": "12/9/2026 8:16 AM",
- "fetched_utc": "2026-12-09T16:33:26Z",
- "counties_under_ban": []
+ "as_of": "12/10/2026 12:56 PM",
+ "fetched_utc": "2026-12-11T00:04:52Z",
+ "counties_under_ban": [
+  "Benton"
+ ]
 }
