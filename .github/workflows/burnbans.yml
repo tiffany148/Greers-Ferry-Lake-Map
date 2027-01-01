@@ -35,15 +35,36 @@ jobs:
               json.dump(j, output, separators=(",",":"))
           PY
           fi
+      - name: Publish county boundaries independently
+        run: |
+          if [ -s arkansas-counties.geojson ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898099+github-actions[bot]@users.noreply.github.com"
+            git add arkansas-counties.geojson
+            if ! git diff --cached --quiet; then
+              git commit -m "Save validated Arkansas county boundaries"
+              git pull --rebase
+              git push
+            fi
+          fi
       - name: Scrape and validate burn bans
-        run: python tools/scrape_burnbans.py /tmp/new.json
+        timeout-minutes: 5
+        run: |
+          for attempt in 1 2 3; do
+            if python tools/scrape_burnbans.py /tmp/new.json; then
+              exit 0
+            fi
+            echo "::warning::Official burn-ban report could not be retrieved or validated (attempt $attempt of 3)."
+            if [ "$attempt" -lt 3 ]; then sleep $((attempt * 15)); fi
+          done
+          echo "::error::Official report unavailable after three attempts; last verified data retained."
+          exit 1
       - name: Publish validated heartbeat
         run: |
           cp /tmp/new.json burnbans.json
           git config user.name "github-actions[bot]"
           git config user.email "41898099+github-actions[bot]@users.noreply.github.com"
           git add burnbans.json
-          if [ -s arkansas-counties.geojson ]; then git add arkansas-counties.geojson; fi
           if ! git diff --cached --quiet; then
             git commit -m "Update validated burn bans"
             git pull --rebase
