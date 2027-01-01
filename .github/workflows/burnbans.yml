@@ -16,6 +16,25 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - name: Test parser
+        run: python -m unittest discover -s tools -p test_scrape_burnbans.py
+      - name: Save county boundaries locally when missing
+        continue-on-error: true
+        run: |
+          if [ ! -s arkansas-counties.geojson ]; then
+            python - <<'PY'
+          import json, urllib.request
+          url = "https://tigerweb.geo.census.gov/arcgis/rest/services/TIGERweb/State_County/MapServer/1/query?where=STATE%3D%2705%27&outFields=BASENAME,GEOID&outSR=4326&geometryPrecision=4&maxAllowableOffset=0.003&f=geojson"
+          with urllib.request.urlopen(url, timeout=45) as response:
+              j = json.load(response)
+          fs = j.get("features", [])
+          assert j.get("type") == "FeatureCollection" and len(fs) == 75
+          assert len({f["properties"]["BASENAME"] for f in fs}) == 75
+          assert all(f["properties"]["GEOID"].startswith("05") and f["geometry"]["type"] in ("Polygon","MultiPolygon") for f in fs)
+          with open("arkansas-counties.geojson", "w") as output:
+              json.dump(j, output, separators=(",",":"))
+          PY
+          fi
       - name: Scrape and validate burn bans
         run: python tools/scrape_burnbans.py /tmp/new.json
       - name: Publish validated heartbeat
@@ -24,6 +43,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898099+github-actions[bot]@users.noreply.github.com"
           git add burnbans.json
+          if [ -s arkansas-counties.geojson ]; then git add arkansas-counties.geojson; fi
           if ! git diff --cached --quiet; then
             git commit -m "Update validated burn bans"
             git pull --rebase
