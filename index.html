@@ -2252,42 +2252,95 @@ render();
 </script>
 <script>(function(){var h=document.querySelector("header");function f(){var b=h.getBoundingClientRect().bottom,B=document.getElementById("lyrBtn"),P=document.getElementById("lyrPanel");if(B)B.style.top=(b+10)+"px";if(P)P.style.top=(b+56)+"px";}f();addEventListener("resize",f);if(window.ResizeObserver)new ResizeObserver(f).observe(h);})();</script>
 <script id="burnBanLayer">
-/* Burn bans: Arkansas Forestry Division county list (burnbans.json, refreshed by tools/scrape_burnbans.py) on Census TIGERweb county shapes */
+/* Official Arkansas Forestry burn bans; never interpret a failed refresh as no bans. */
 (function () {
   "use strict";
   var box = document.getElementById("lyrChecks"); if (!box || typeof map === "undefined") return;
   var SRC = "https://mip.agri.arkansas.gov/agtools/Forestry/Fire_Info/Burn_Bans?show_districts=False";
+  var LIVE = "https://raw.githubusercontent.com/tiffany148/Greers-Ferry-Lake-Map/main/burnbans.json";
   var TIGER = "https://tigerweb.geo.census.gov/arcgis/rest/services/TIGERweb/State_County/MapServer/1/query?where=STATE%3D%2705%27&outFields=BASENAME,GEOID&outSR=4326&geometryPrecision=4&maxAllowableOffset=0.003&f=geojson";
+  var ATLAS = "https://services.arcgis.com/P3ePLMYs2RVChkJx/arcgis/rest/services/USA_Counties_Generalized_Boundaries/FeatureServer/0/query?where=STATE_FIPS%3D%2705%27&outFields=NAME,FIPS&outSR=4326&geometryPrecision=4&f=geojson";
   var rp = map.getPane("rotatePane") || map.getPane("mapPane");
   map.createPane("burnBans", rp); map.getPane("burnBans").style.zIndex = 436;
-  var layer = null, shapes = null, data = null, on = false, timer = null;
+  var layer = null, shapes = null, data = null, on = false, timer = null, generation = 0, busy = false;
   var l = document.createElement("label"); l.className = "lyr-chk";
   l.innerHTML = '<input type="checkbox" id="burnChk"><span>Burn bans (AR Forestry)</span>';
   box.appendChild(l); var cb = l.querySelector("input");
-  function toast(h) { var t = document.getElementById("gflToast"); if (!t) return; t.innerHTML = h; t.classList.add("show"); setTimeout(function () { t.classList.remove("show"); }, 6000); }
+  var panel = document.createElement("div"); panel.hidden = true; panel.style.cssText = "font-size:12px;padding:4px 8px 8px;line-height:1.4";
+  var status = document.createElement("div"); status.setAttribute("role","status"); panel.appendChild(status);
+  var btn = document.createElement("button"); btn.type = "button"; btn.textContent = "Refresh now"; btn.style.marginRight = "8px"; panel.appendChild(btn);
+  var official = document.createElement("a"); official.href = SRC; official.target = "_blank"; official.rel = "noopener"; official.textContent = "Official map"; panel.appendChild(official); box.appendChild(panel);
   function esc(s) { return String(s).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); }
-  function key(n) { return String(n).toLowerCase().replace(/^saint /, "st. ").replace(/\s+county$/, "").trim(); }
-  function getShapes() { return shapes ? Promise.resolve(shapes) : fetch(TIGER).then(function (r) { if (!r.ok) throw new Error("counties " + r.status); return r.json(); }).then(function (j) { shapes = j; return j; }); }
-  function getData() { return fetch("burnbans.json?t=" + Date.now(), { cache: "no-store" }).then(function (r) { if (!r.ok) throw new Error("burn ban list " + r.status); return r.json(); }); }
-  function draw() {
-    var set = {}; (data.counties_under_ban || []).forEach(function (n) { set[key(n)] = 1; });
-    if (layer) map.removeLayer(layer);
-    layer = L.geoJSON(shapes, { pane: "burnBans", renderer: L.svg({ pane: "burnBans", padding: 0.5 }),
-      style: function (f) { var b = set[key(f.properties.BASENAME)]; return { color: b ? "#b71c1c" : "#2e7d32", weight: 1, opacity: 0.7, fillColor: b ? "#e53935" : "#66bb6a", fillOpacity: b ? 0.32 : 0.08 }; },
-      onEachFeature: function (f, ly) { var n = f.properties.BASENAME, b = set[key(n)]; ly.on("click", function () { if (window.gflLayers) window.gflLayers.open(false); });
-        ly.bindPopup("<b>" + esc(n) + " County</b><br>" + (b ? "<span style='color:#c62828;font-weight:600'>🔥 Burn ban in effect</span>" : "<span style='color:#2e7d32;font-weight:600'>No burn ban listed</span>") +
-          "<br><span style='font-size:11px'>As of " + esc(data.as_of || "?") + " · county judges issue bans</span><br><a href='" + SRC + "' target='_blank' rel='noopener'>Arkansas Forestry Division</a>"); } }).addTo(map);
+  function key(n) { return String(n).toLowerCase().replace(/\s+county$/,"").replace(/^(saint|st\.?)\s+/,"st ").trim(); }
+  function getJSON(url) {
+    var controller = new AbortController(), timeout = setTimeout(function(){controller.abort();},12000);
+    return fetch(url,{cache:"no-store",signal:controller.signal}).then(function(r){
+      if(!r.ok) throw new Error("HTTP "+r.status); return r.json();
+    }).then(function(j){if(!j || j.error) throw new Error("Invalid response"); return j;}).finally(function(){clearTimeout(timeout);});
+  }
+  function checkedShapes(j) {
+    if(j.type !== "FeatureCollection" || !Array.isArray(j.features) || j.features.length !== 75) throw new Error("Incomplete Arkansas county boundaries");
+    var seen = new Set();
+    j.features.forEach(function(f){
+      var p = f.properties || {}, n = p.BASENAME || p.NAME;
+      if(!n || !f.geometry || !["Polygon","MultiPolygon"].includes(f.geometry.type) || seen.has(key(n))) throw new Error("Invalid county boundary");
+      p.BASENAME = n.replace(/\s+County$/i,""); f.properties = p; seen.add(key(n));
+    });
+    return j;
+  }
+  function getShapes() {
+    if(shapes) return Promise.resolve(shapes);
+    return getJSON("arkansas-counties.geojson").then(checkedShapes)
+      .catch(function(){return getJSON(TIGER).then(checkedShapes);})
+      .catch(function(){return getJSON(ATLAS).then(checkedShapes);})
+      .catch(function(){var saved = localStorage.getItem("gfl-ar-counties-v2"); if(!saved) throw new Error("County boundaries unavailable"); return checkedShapes(JSON.parse(saved));})
+      .then(function(j){shapes=j; try{localStorage.setItem("gfl-ar-counties-v2",JSON.stringify(j));}catch(e){} return j;});
+  }
+  function validate(j) {
+    if(j.schema_version !== 2 || !Array.isArray(j.counties_under_ban) || !Number.isInteger(j.reported_count) || j.reported_count !== j.counties_under_ban.length || j.reported_count > 75 || !j.as_of || !j.counties_under_ban.every(function(n){return typeof n==="string" && n.trim();}) || new Set(j.counties_under_ban.map(key)).size!==j.reported_count) throw new Error("Unverified burn-ban feed");
+    var fetchTime=Date.parse(j.fetched_utc), reportTime=Date.parse(j.report_utc), now=Date.now();
+    if(!Number.isFinite(fetchTime) || !Number.isFinite(reportTime) || fetchTime>now+600000 || reportTime>now+600000 || reportTime>fetchTime+600000) throw new Error("Invalid burn-ban timestamps");
+    return j;
+  }
+  function fresh(j) { return Date.now()-Date.parse(j.fetched_utc)<=3*3600000 && Date.now()-Date.parse(j.report_utc)<=48*3600000; }
+  function getData() { return getJSON(LIVE+"?t="+Date.now()).then(validate); }
+  function clearLayer(){if(layer){map.removeLayer(layer);layer=null;}}
+  function draw(mode) {
+    clearLayer(); if(!shapes || !on) return;
+    var set = new Set(data ? data.counties_under_ban.map(key) : []);
+    var available = new Set(shapes.features.map(function(f){return key(f.properties.BASENAME);}));
+    if(mode==="current" && Array.from(set).some(function(n){return !available.has(n);})) throw new Error("County list does not match map boundaries");
+    function palette(f) {
+      if(mode==="stale") return ["#a16207","#eab308",0.20];
+      if(mode!=="current") return ["#6b7280","#9ca3af",0.18];
+      return set.has(key(f.properties.BASENAME)) ? ["#b71c1c","#e53935",0.32] : ["#2e7d32","#66bb6a",0.08];
+    }
+    layer = L.geoJSON(shapes,{pane:"burnBans",renderer:L.svg({pane:"burnBans",padding:0.5}),
+      style:function(f){var p=palette(f);return {color:p[0],weight:1,opacity:0.7,fillColor:p[1],fillOpacity:p[2]};},
+      onEachFeature:function(f,ly){var n=f.properties.BASENAME, b=set.has(key(n));
+        var message=mode==="current"?(b?"Burn ban in effect":"No county burn ban listed"):mode==="stale"?"Outdated report — verify before burning":"Status unavailable — verify before burning";
+        ly.on("click",function(){if(window.gflLayers)window.gflLayers.open(false);});
+        ly.bindPopup("<b>"+esc(n)+" County</b><br><b>"+esc(message)+"</b>"+(data?"<br>Report: "+esc(data.as_of)+" CT":"")+"<br>Other local restrictions may apply.<br><a href='"+SRC+"' target='_blank' rel='noopener'>Arkansas Forestry Division</a>");
+      }}).addTo(map);
   }
   function refresh() {
-    return Promise.all([getShapes(), getData()]).then(function (r) { data = r[1]; if (on) draw(); })
-      .catch(function (e) { toast("Burn ban status unavailable right now (" + esc(e.message) + "). <a href='" + SRC + "' target='_blank' rel='noopener'>Check Arkansas Forestry</a>"); });
+    if(!on || busy) return Promise.resolve(); busy=true; btn.disabled=true;
+    var id=++generation;
+    clearLayer(); status.textContent="Checking official burn-ban feed…";
+    return Promise.allSettled([getShapes(),getData()]).then(function(results){
+      if(!on || id!==generation) return;
+      if(results[1].status==="fulfilled") data=results[1].value;
+      if(results[0].status==="rejected") throw new Error("County boundaries unavailable");
+      if(results[1].status==="rejected") throw results[1].reason;
+      var mode=fresh(data)?"current":"stale"; draw(mode);
+      status.textContent=mode==="current"?data.reported_count+" counties listed · Report: "+data.as_of+" CT":"Outdated report — verify before burning. Last report: "+data.as_of+" CT";
+    }).catch(function(e){
+      if(!on || id!==generation)return; clearLayer(); try{draw("unknown");}catch(ignored){}
+      status.textContent="Status unavailable — check official map. "+(e.message||"Refresh failed");
+    }).finally(function(){if(id===generation){busy=false;btn.disabled=false;clearTimeout(timer);if(on)timer=setTimeout(refresh,status.textContent.indexOf("Status unavailable")===0?60000:15*60000);}});
   }
-  cb.addEventListener("change", function () {
-    on = cb.checked; clearInterval(timer);
-    if (on) { refresh().then(function () { if (on && data) toast("Burn bans as of " + esc(data.as_of) + " · " + (data.counties_under_ban || []).length + " counties · <a href='" + SRC + "' target='_blank' rel='noopener'>AR Forestry</a>"); }); timer = setInterval(refresh, 15 * 60 * 1000); }
-    else if (layer) { map.removeLayer(layer); layer = null; }
-  });
-  window.gflBurn = { refresh: refresh };
+  cb.addEventListener("change",function(){on=cb.checked;panel.hidden=!on;clearTimeout(timer);++generation;busy=false;btn.disabled=false;if(on)refresh();else clearLayer();});
+  btn.addEventListener("click",refresh); window.gflBurn={refresh:refresh};
 })();
 </script>
 </body>
